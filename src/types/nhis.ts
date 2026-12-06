@@ -46,7 +46,8 @@ export interface ParsedNhisClaim {
   fullName: string;
   initials: string;
   dateOfBirth: string;
-  ageYears: number;
+  /** Null when the DOB cannot be parsed — age-dependent rules must be skipped. */
+  ageYears: number | null;
   infant: string;
   memberNumber: string;
   hospitalRecordNumber: string;

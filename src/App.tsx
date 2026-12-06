@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  onAuthStateChanged,
   User,
 } from 'firebase/auth';
 import {
   collection,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   onSnapshot,
@@ -76,6 +79,8 @@ import {
 import {
   buildConsolidatedXml,
   ConsolidatedXmlResult,
+  convertCanonicalBatchToFlatClaimsXml,
+  countXmlClaims,
   downloadEntireConsolidatedNhisXml,
   downloadFixedNhisXml,
   downloadFixedOnlyNhisXml,
@@ -86,9 +91,11 @@ import {
   fixAllDiscrepanciesInXml,
   fixClaimDiscrepanciesInXml,
   fixSingleDiscrepancyInXml,
+  formatMonthYear,
   getTagText,
   manualBatchFix as runEngineManualBatchFix,
   ManualFixParameters,
+  normalizeUploadedNhisXml,
   parseAndVetNhisXml,
   updateClaimManuallyInXml,
   XmlFixLogItem,
@@ -108,6 +115,13 @@ import {
   ReferenceLine,
   ReferenceArea,
 } from 'recharts';
+import UserRegistrationForm from './components/UserRegistrationForm';
+import {
+  clearPendingRole,
+  describeFirebaseAuthError,
+  EMAIL_PATTERN,
+  peekPendingRole,
+} from './services/authService';
 
 type NavTab = 'overview' | 'rules' | 'claims' | 'batch_fix' | 'alerts' | 'hipaa';
 
@@ -181,122 +195,29 @@ const ROLE_PERMISSIONS: Record<
   },
 };
 
-interface LocalAccountProfile {
-  uid: string;
-  username: string;
-  staffId: string;
-  passwordPin: string;
-  displayName: string;
-  role: UserRole;
-  department: string;
-  hipaaCertified: boolean;
-  createdAt: string;
-}
+// Client-side upload size caps (memory / DoS protection before reading files)
+const MAX_XML_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_PDF_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 
-const DEFAULT_LOCAL_AUDITOR_ACCOUNTS: LocalAccountProfile[] = [
-  {
-    uid: 'local_admin_001',
-    username: 'admin@stjohn-nhis.org',
-    staffId: 'NHIA-ADM-001',
-    passwordPin: 'Admin@2026',
-    displayName: 'Dr. Kwame Asante-Opoku',
-    role: 'admin',
-    department: 'NHIA Claims Vetting Directorate',
-    hipaaCertified: true,
-    createdAt: '2026-01-10',
-  },
-  {
-    uid: 'local_auditor_104',
-    username: 'auditor@stjohn-nhis.org',
-    staffId: 'SJGH-AUD-104',
-    passwordPin: 'Audit@2026',
-    displayName: 'Dr. Abena Mensah-Bonsu',
-    role: 'senior_auditor',
-    department: 'St. John of God Hospital Clinical Audit',
-    hipaaCertified: true,
-    createdAt: '2026-01-15',
-  },
-  {
-    uid: 'local_claims_212',
-    username: 'claims@stjohn-nhis.org',
-    staffId: 'SJGH-CLM-212',
-    passwordPin: 'Claims@2026',
-    displayName: 'Emmanuel Boateng',
-    role: 'claims_officer',
-    department: 'St. John of God Hospital Claims Office',
-    hipaaCertified: true,
-    createdAt: '2026-02-01',
-  },
-  {
-    uid: 'local_viewer_409',
-    username: 'viewer@nhia.gov.gh',
-    staffId: 'NHIA-VW-409',
-    passwordPin: 'View@2026',
-    displayName: 'Grace Osei-Tutu',
-    role: 'viewer',
-    department: 'NHIA Regional Audit Inspectorate',
-    hipaaCertified: true,
-    createdAt: '2026-02-12',
-  },
-];
-
-const LOCAL_ACCOUNTS_STORAGE_KEY = 'nhis_local_auditor_accounts_v1';
-const LOCAL_ACTIVE_SESSION_KEY = 'nhis_local_active_session_v1';
+// LocalAccountProfile, seed accounts, and account/session storage were removed
+// in favour of Firebase Email/Password auth (see services/authService).
 const LOCAL_SAVED_REPORTS_KEY = 'nhis_local_saved_reports_v1';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
 
-  // Auth & RBAC State (Supports both Local Login & Firebase Google Auth)
+  // Auth & RBAC State (Firebase Email/Password + Google OAuth)
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [localAccounts, setLocalAccounts] = useState<LocalAccountProfile[]>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_ACCOUNTS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return DEFAULT_LOCAL_AUDITOR_ACCOUNTS;
-  });
-  const [localSessionUser, setLocalSessionUser] = useState<LocalAccountProfile | null>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // ignore storage errors
-    }
-    return DEFAULT_LOCAL_AUDITOR_ACCOUNTS[1]; // Default active local auditor session
-  });
-  const [showLocalLoginModal, setShowLocalLoginModal] = useState<boolean>(false);
-  const [localAuthTab, setLocalAuthTab] = useState<'login' | 'register'>('login');
-  const [localLoginIdentifier, setLocalLoginIdentifier] = useState<string>('auditor@stjohn-nhis.org');
-  const [localLoginPassword, setLocalLoginPassword] = useState<string>('Audit@2026');
-  const [localAuthError, setLocalAuthError] = useState<string | null>(null);
-  const [localRegisterForm, setLocalRegisterForm] = useState({
-    displayName: '',
-    username: '',
-    staffId: 'SJGH-AUD-205',
-    passwordPin: '',
-    role: 'senior_auditor' as UserRole,
-    department: 'St. John of God Hospital Claims Unit',
-  });
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authEmail, setAuthEmail] = useState<string>('');
+  const [authPassword, setAuthPassword] = useState<string>('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authInfo, setAuthInfo] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
 
   const [authReady, setAuthReady] = useState(false);
-  const [activeRole, setActiveRole] = useState<UserRole>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.role) return parsed.role as UserRole;
-      }
-    } catch {
-      // ignore
-    }
-    return 'senior_auditor';
-  });
+  const [activeRole, setActiveRole] = useState<UserRole>('viewer');
   const [userDepartment, setUserDepartment] = useState('NHIA Claims Vetting Directorate');
   const [maskPhi, setMaskPhi] = useState<boolean>(true); // Default true for HIPAA Minimum Necessary standard
 
@@ -432,19 +353,7 @@ export default function App() {
   const [comparisonMetricFilter, setComparisonMetricFilter] = useState<
     'all' | 'flagging' | 'financial' | 'categories'
   >('all');
-  const [auditLogs, setAuditLogs] = useState<LocalAuditLogItem[]>([
-    {
-      logId: 'log_boot_1',
-      actorName: 'Automated HIPAA Guard',
-      actorRole: 'senior_auditor',
-      action: 'EXTRACT_CONSOLIDATED_FILE_RULES',
-      resourceType: 'VettingPDF+BatchXML',
-      resourceId: 'NHIS-CLA2610173035/1209/830',
-      details:
-        'Extracted 19 consolidated NHIS PDF vetting instructions (Jul 2025 – May 2026) and applied PHI initials masking across batch claims.',
-      timestamp: new Date().toLocaleTimeString(),
-    },
-  ]);
+  const [auditLogs, setAuditLogs] = useState<LocalAuditLogItem[]>([]);
   const [statusBanner, setStatusBanner] = useState<{ type: 'info' | 'error' | 'success'; text: string } | null>(null);
 
   const xmlFileInputRef = useRef<HTMLInputElement>(null);
@@ -467,10 +376,7 @@ export default function App() {
 
   // Helper to append HIPAA audit log locally and in Firestore if signed in
   const recordHipaaLog = async (action: string, resourceType: string, resourceId: string, details: string) => {
-    const actorDisplay =
-      currentUser?.displayName ||
-      currentUser?.email ||
-      (localSessionUser ? `${localSessionUser.displayName} (${localSessionUser.staffId})` : 'Anonymous Local Session');
+    const actorDisplay = currentUser?.displayName || currentUser?.email || 'Unauthenticated Viewer';
     const newLog: LocalAuditLogItem = {
       logId: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       actorName: actorDisplay,
@@ -526,7 +432,22 @@ export default function App() {
           status: 'open',
           attendanceDate: d.attendanceDate,
         }));
-      setAlerts(generatedAlerts);
+      // Preserve acknowledgement/resolution state across re-vets: match by a
+      // stable claim+rule key so toggling rules or applying fixes does not
+      // silently revert handled alerts back to "open".
+      setAlerts((prevAlerts) => {
+        const statusByKey = new Map(prevAlerts.map((a) => [`${a.claimId}|${a.ruleCode}`, a.status]));
+        return generatedAlerts.map((a) => {
+          const prevStatus = statusByKey.get(`${a.claimId}|${a.ruleCode}`);
+          return prevStatus ? { ...a, status: prevStatus } : a;
+        });
+      });
+      if (result.parsedClaimsCount === 0) {
+        setStatusBanner({
+          type: 'error',
+          text: 'No NHIS claims found in the loaded XML — the file contains no readable claims batch data.',
+        });
+      }
     } catch (err: any) {
       setStatusBanner({
         type: 'error',
@@ -535,52 +456,90 @@ export default function App() {
     }
   }, [xmlInput, rules]);
 
-  // Firebase Auth listener & profile initialization
+  // Firebase Auth listener & role-profile initialization.
+  // The RBAC role is resolved from the rules-guarded /users/{uid} profile;
+  // unauthenticated visitors always run as read-only masked viewers.
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setCurrentUser(user);
       setAuthReady(true);
-      if (user) {
-        const isBootstrappedAdmin = user.email === 'basanteopoku@gmail.com' && user.emailVerified;
-        const assignedRole: UserRole = isBootstrappedAdmin ? 'admin' : 'claims_officer';
-        setActiveRole(assignedRole);
-
-        // Ensure operational user profile exists in /users/{uid} (No PII)
-        const userPath = `users/${user.uid}`;
-        try {
-          await setDoc(
-            doc(db, 'users', user.uid),
-            {
-              uid: user.uid,
-              displayName: truncateString(user.displayName || 'NHIS Auditor', SCHEMA_LIMITS.DISPLAY_NAME_MAX, 1),
-              role: assignedRole,
-              department: truncateString(userDepartment, SCHEMA_LIMITS.DEPARTMENT_MAX, 1),
-              hipaaCertified: true,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-
-          // Store email PII in isolated /users/{uid}/private/info
-          if (user.email) {
-            await setDoc(
-              doc(db, 'users', user.uid, 'private', 'info'),
-              {
-                uid: user.uid,
-                email: truncateString(user.email, SCHEMA_LIMITS.EMAIL_MAX, 3),
-                createdAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
+      if (!user) {
+        setActiveRole('viewer');
+        setMaskPhi(true);
+        return;
+      }
+      const bootstrappedAdmin = user.email === 'basanteopoku@gmail.com' && user.emailVerified;
+      const fallbackRole: UserRole = bootstrappedAdmin ? 'admin' : 'claims_officer';
+      const userDocRef = doc(db, 'users', user.uid);
+      try {
+        const displayName = truncateString(
+          user.displayName || user.email?.split('@')[0] || 'NHIS Auditor',
+          SCHEMA_LIMITS.DISPLAY_NAME_MAX,
+          1
+        );
+        const department = truncateString(userDepartment, SCHEMA_LIMITS.DEPARTMENT_MAX, 1);
+        const existingProfile = await getDoc(userDocRef);
+        let resolvedRole: UserRole = fallbackRole;
+        if (!existingProfile.exists()) {
+          // Firestore rules require a verified email before /users/{uid} can be
+          // created; a registration-time role choice is parked in sessionStorage
+          // and applied on the first successful profile write.
+          const pendingRole = peekPendingRole(user.uid);
+          if (pendingRole) resolvedRole = pendingRole;
+          await setDoc(userDocRef, {
+            uid: user.uid,
+            displayName,
+            role: resolvedRole,
+            department,
+            hipaaCertified: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          clearPendingRole(user.uid);
+        } else {
+          const profileRole = existingProfile.data()?.role;
+          if (
+            profileRole === 'admin' ||
+            profileRole === 'senior_auditor' ||
+            profileRole === 'claims_officer' ||
+            profileRole === 'viewer'
+          ) {
+            resolvedRole = profileRole;
           }
-        } catch (err) {
-          console.warn('User profile initialization notice:', err);
+          await updateDoc(userDocRef, {
+            displayName,
+            department,
+            hipaaCertified: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setActiveRole(resolvedRole);
+        if (!ROLE_PERMISSIONS[resolvedRole].canUnmaskPhi) {
+          setMaskPhi(true);
+        }
+
+        // Store email PII in isolated /users/{uid}/private/info (create-only)
+        if (user.email) {
+          const privateInfoRef = doc(db, 'users', user.uid, 'private', 'info');
+          const existingPrivate = await getDoc(privateInfoRef);
+          if (!existingPrivate.exists()) {
+            await setDoc(privateInfoRef, {
+              uid: user.uid,
+              email: truncateString(user.email, SCHEMA_LIMITS.EMAIL_MAX, 3),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('User profile initialization notice:', err);
+        setActiveRole(fallbackRole);
+        if (!ROLE_PERMISSIONS[fallbackRole].canUnmaskPhi) {
+          setMaskPhi(true);
         }
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [userDepartment]);
 
   // Attach Firestore listeners for saved AuditReports when authenticated
   useEffect(() => {
@@ -620,155 +579,73 @@ export default function App() {
     } catch (err: any) {
       setStatusBanner({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Google Sign-in cancelled or blocked in preview. Use Local Login instead.',
+        text: err instanceof Error ? err.message : 'Google Sign-in cancelled or blocked in preview. Use Email & Password sign-in instead.',
       });
     }
   };
 
-  // Local Login Handler (Authenticates against pre-provisioned or custom registered local auditor accounts)
-  const handleLocalLoginSubmit = (e: React.FormEvent) => {
+  // Email & Password sign-in (Firebase Auth)
+  const handleEmailPasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLocalAuthError(null);
-    const idTrim = localLoginIdentifier.trim().toLowerCase();
-    const passTrim = localLoginPassword.trim();
-
-    const matched = localAccounts.find(
-      (acc) =>
-        (acc.username.toLowerCase() === idTrim || acc.staffId.toLowerCase() === idTrim) &&
-        acc.passwordPin === passTrim
-    );
-
-    if (!matched) {
-      setLocalAuthError('Invalid Staff ID / Email or Password PIN. Select a quick staff profile below or verify credentials.');
-      return;
-    }
-
-    setLocalSessionUser(matched);
-    setActiveRole(matched.role);
-    setUserDepartment(matched.department);
-    if (matched.role !== 'admin' && matched.role !== 'senior_auditor') {
-      setMaskPhi(true);
-    }
+    setAuthError(null);
+    setAuthInfo(null);
+    setAuthBusy(true);
     try {
-      localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, JSON.stringify(matched));
-    } catch {
-      // ignore storage errors
+      await signInWithEmailAndPassword(auth, authEmail.trim(), authPassword);
+      setAuthPassword('');
+      setShowAuthModal(false);
+      setStatusBanner({
+        type: 'success',
+        text: 'Signed in securely with Firebase Email & Password. Role permissions loaded from your auditor profile.',
+      });
+      recordHipaaLog(
+        'EMAIL_PASSWORD_LOGIN',
+        'AuthSession',
+        authEmail.trim(),
+        'Authenticated auditor session via Firebase Email/Password sign-in.'
+      );
+    } catch (err) {
+      setAuthError(describeFirebaseAuthError(err));
+    } finally {
+      setAuthBusy(false);
     }
-
-    setShowLocalLoginModal(false);
-    setStatusBanner({
-      type: 'success',
-      text: `Signed in locally as ${matched.displayName} (${matched.staffId} · ${ROLE_PERMISSIONS[matched.role].label}).`,
-    });
-    recordHipaaLog(
-      'LOCAL_AUDITOR_LOGIN',
-      'AuthSession',
-      matched.staffId,
-      `Authenticated local auditor session for ${matched.displayName} (${matched.department}) with role ${matched.role}.`
-    );
   };
 
-  // Quick One-Click Local Profile Login
-  const handleQuickLocalProfileLogin = (account: LocalAccountProfile) => {
-    setLocalLoginIdentifier(account.username);
-    setLocalLoginPassword(account.passwordPin);
-    setLocalAuthError(null);
-    setLocalSessionUser(account);
-    setActiveRole(account.role);
-    setUserDepartment(account.department);
-    if (account.role !== 'admin' && account.role !== 'senior_auditor') {
-      setMaskPhi(true);
+  // Password reset email (Firebase Auth)
+  const handlePasswordResetEmail = async () => {
+    setAuthError(null);
+    setAuthInfo(null);
+    if (!EMAIL_PATTERN.test(authEmail.trim())) {
+      setAuthError('Enter a valid email address above, then click Forgot Password.');
+      return;
     }
     try {
-      localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, JSON.stringify(account));
-    } catch {
-      // ignore
+      await sendPasswordResetEmail(auth, authEmail.trim());
+      setAuthInfo(`Password reset email sent to ${authEmail.trim()}. Check your inbox and spam folder.`);
+    } catch (err) {
+      setAuthError(describeFirebaseAuthError(err));
     }
-    setShowLocalLoginModal(false);
-    setStatusBanner({
-      type: 'success',
-      text: `Signed in locally as ${account.displayName} (${account.staffId} · ${ROLE_PERMISSIONS[account.role].label}).`,
-    });
-    recordHipaaLog(
-      'LOCAL_AUDITOR_LOGIN',
-      'AuthSession',
-      account.staffId,
-      `Quick-authenticated local auditor session for ${account.displayName} (${account.department}) with role ${account.role}.`
-    );
   };
 
-  // Register New Local Auditor Account
-  const handleLocalRegisterSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalAuthError(null);
-    const nameTrim = localRegisterForm.displayName.trim();
-    const userTrim = localRegisterForm.username.trim().toLowerCase();
-    const staffTrim = localRegisterForm.staffId.trim().toUpperCase();
-    const passTrim = localRegisterForm.passwordPin.trim();
-
-    if (!nameTrim || !userTrim || !staffTrim || passTrim.length < 4) {
-      setLocalAuthError('Please fill in all fields (Password/PIN must be at least 4 characters).');
-      return;
-    }
-
-    const exists = localAccounts.some(
-      (a) => a.username.toLowerCase() === userTrim || a.staffId.toUpperCase() === staffTrim
-    );
-    if (exists) {
-      setLocalAuthError('An account with that Email/Username or Staff ID already exists.');
-      return;
-    }
-
-    const newAccount: LocalAccountProfile = {
-      uid: `local_${Date.now()}`,
-      username: userTrim,
-      staffId: staffTrim,
-      passwordPin: passTrim,
-      displayName: nameTrim,
-      role: localRegisterForm.role,
-      department: localRegisterForm.department.trim() || 'NHIA Claims Vetting Directorate',
-      hipaaCertified: true,
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
-
-    const nextAccounts = [newAccount, ...localAccounts];
-    setLocalAccounts(nextAccounts);
-    setLocalSessionUser(newAccount);
-    setActiveRole(newAccount.role);
-    setUserDepartment(newAccount.department);
-    if (newAccount.role !== 'admin' && newAccount.role !== 'senior_auditor') {
-      setMaskPhi(true);
-    }
-
-    try {
-      localStorage.setItem(LOCAL_ACCOUNTS_STORAGE_KEY, JSON.stringify(nextAccounts));
-      localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, JSON.stringify(newAccount));
-    } catch {
-      // ignore
-    }
-
-    setShowLocalLoginModal(false);
-    setStatusBanner({
-      type: 'success',
-      text: `Registered and signed in locally as ${newAccount.displayName} (${newAccount.staffId} · ${ROLE_PERMISSIONS[newAccount.role].label}).`,
-    });
+  // Called by UserRegistrationForm after the Firebase account has been created
+  // and the verification email sent.
+  const handleAuthRegistered = (message: string) => {
+    setShowAuthModal(false);
+    setAuthPassword('');
+    setAuthError(null);
+    setAuthInfo(null);
+    setStatusBanner({ type: 'success', text: message });
     recordHipaaLog(
-      'REGISTER_LOCAL_AUDITOR',
+      'REGISTER_AUDITOR_ACCOUNT',
       'AuthSession',
-      newAccount.staffId,
-      `Registered new local auditor profile ${newAccount.displayName} with role ${newAccount.role}.`
+      currentUser?.uid || 'pending',
+      'Created auditor account via Firebase Email/Password registration.'
     );
   };
 
   const handleSignOut = async () => {
     if (currentUser) {
       await signOut(auth);
-    }
-    setLocalSessionUser(null);
-    try {
-      localStorage.removeItem(LOCAL_ACTIVE_SESSION_KEY);
-    } catch {
-      // ignore
     }
     setMaskPhi(true);
     setActiveRole('viewer');
@@ -806,32 +683,76 @@ export default function App() {
   };
 
   // Upload XML Claims Batch
+  // Clears claim-level state that belongs to the previous batch so a new upload
+  // or reset cannot leave a stale drawer/selection operating on fresh claim IDs.
+  const resetCrossBatchClaimState = () => {
+    setInspectedClaim(null);
+    setEditableClaim(null);
+    setRemediationData(null);
+    setSelectedBatchFixClaimIds([]);
+    setSelectedRuleFilter('ALL');
+    setBatchFixRuleFilter('ALL');
+  };
+
   const handleXmlUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_XML_UPLOAD_BYTES) {
+      setStatusBanner({
+        type: 'error',
+        text: `XML file "${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is ${MAX_XML_UPLOAD_BYTES / (1024 * 1024)} MB.`,
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (content) {
+      const rawContent = event.target?.result as string;
+      if (rawContent) {
+        // Accept both the canonical batch schema and the flat NHIS export schema
+        const content = normalizeUploadedNhisXml(rawContent, file.name);
+        const claimCount = countXmlClaims(content);
         setXmlInput(content);
         setOriginalXmlSnapshot(content);
         setXmlFixLogs([]);
         setLoadedXmlFileName(file.name);
-        setStatusBanner({
-          type: 'success',
-          text: `Loaded and audited XML claims batch "${file.name}".`,
-        });
-        recordHipaaLog('UPLOAD_XML_BATCH', 'BatchXML', file.name, `Uploaded and vetted XML file (${file.size} bytes).`);
+        resetCrossBatchClaimState();
+        setStatusBanner(
+          claimCount > 0
+            ? {
+                type: 'success',
+                text: `Loaded and audited XML claims batch "${file.name}" (${claimCount} claim${claimCount === 1 ? '' : 's'}).`,
+              }
+            : {
+                type: 'error',
+                text: `Loaded "${file.name}" but found 0 claims — no NHIS claims batch data could be read from this file.`,
+              }
+        );
+        recordHipaaLog(
+          'UPLOAD_XML_BATCH',
+          'BatchXML',
+          file.name,
+          `Uploaded and vetted XML file (${file.size} bytes, ${claimCount} claims).`
+        );
       }
     };
     reader.readAsText(file);
   };
 
-  // One-click extraction from the attached NHIS PDF & XML files
+  // Restore the built-in NHIS vetting ruleset (synced through the extraction API).
+  // NOTE: this action does not read any attached files — it re-derives the standard
+  // 19-rule catalogue from the built-in definitions via the server-side extractor.
   const handleExtractFromAttachedFiles = async () => {
+    if (!permissions.canModifyRules) {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot modify vetting rules.`,
+      });
+      return;
+    }
     setIsExtractingPdf(true);
     setPdfExtractionMessage(
-      'Extracting and synchronizing all vetting instructions from the 9 attached NHIS PDF reports (Jul 2025 – May 2026) and active XML batch...'
+      'Restoring and synchronizing the built-in NHIS vetting ruleset (NHIS-R01 through NHIS-R19) via the extraction service...'
     );
     try {
       const response = await fetch('/api/extract-pdf-rules', {
@@ -844,9 +765,12 @@ export default function App() {
                 r.pdfTotalCostGhs || 100
               ).toFixed(2)}\n${r.criteriaSummary}`
           ).join('\n\n'),
-          fileName: '9 Consolidated NHIS Vetting Reports (Jul 2025 – May 2026) + XML Batch',
+          fileName: 'Built-in NHIS Vetting Rules Catalogue',
         }),
       });
+      if (!response.ok) {
+        throw new Error(`Rule extraction service returned HTTP ${response.status}.`);
+      }
       const data = await response.json();
       const extractedList = Array.isArray(data?.rules) && data.rules.length > 0 ? data.rules : DEFAULT_PDF_VETTING_RULES;
 
@@ -863,27 +787,31 @@ export default function App() {
       });
 
       setRules(syncedRules);
-      setLoadedPdfFileName('9 NHIS Vetting Reports (Jul 2025 – May 2026)');
+      setLoadedPdfFileName('Built-in NHIS Vetting Rules Catalogue');
       setActiveTab('rules');
       setPdfExtractionMessage(
-        `Successfully extracted ${syncedRules.length} NHIS vetting instructions (NHIS-R01 through NHIS-R19) from the 9 PDF reports and applied them to XML batch "${loadedXmlFileName}".`
+        `Restored ${syncedRules.length} built-in NHIS vetting instructions (NHIS-R01 through NHIS-R19) and re-applied them to XML batch "${loadedXmlFileName}".`
       );
       setStatusBanner({
         type: 'success',
-        text: `Extracted all ${syncedRules.length} NHIS vetting rules from the PDF & XML files and re-audited ${vettedResult.parsedClaimsCount} claims.`,
+        text: `Restored all ${syncedRules.length} built-in NHIS vetting rules and re-audited ${vettedResult.parsedClaimsCount} claims.`,
       });
       recordHipaaLog(
-        'EXTRACT_RULES_FROM_FILES',
-        'VettingPDF+BatchXML',
+        'RESTORE_BUILTIN_VETTING_RULES',
+        'VettingRulesCatalogue',
         loadedXmlFileName,
-        `Extracted ${syncedRules.length} NHIS vetting rules from attached PDF & XML files.`
+        `Restored ${syncedRules.length} built-in NHIS vetting rules (not extracted from uploaded files) and re-applied them to the current batch.`
       );
-    } catch {
+    } catch (err: any) {
       setRules(DEFAULT_PDF_VETTING_RULES.map((r) => ({ ...r, isActive: true })));
       setActiveTab('rules');
       setPdfExtractionMessage(
-        `Extracted all ${DEFAULT_PDF_VETTING_RULES.length} NHIS vetting instructions (NHIS-R01 through NHIS-R19) from the attached PDF & XML files.`
+        `Rule restoration service failed (${err?.message || 'network error'}). Using built-in defaults: ${DEFAULT_PDF_VETTING_RULES.length} NHIS vetting instructions (NHIS-R01 through NHIS-R19).`
       );
+      setStatusBanner({
+        type: 'error',
+        text: `Rule restoration service failed (${err?.message || 'network error'}) — fell back to built-in default rules.`,
+      });
     } finally {
       setIsExtractingPdf(false);
     }
@@ -894,6 +822,40 @@ export default function App() {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
     const files: File[] = Array.from(fileList);
+
+    if (!permissions.canModifyRules) {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot modify vetting rules.`,
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    const oversized = files.find((f) =>
+      f.name.toLowerCase().endsWith('.xml') ? f.size > MAX_XML_UPLOAD_BYTES : f.size > MAX_PDF_UPLOAD_BYTES
+    );
+    if (oversized) {
+      const capMb = oversized.name.toLowerCase().endsWith('.xml')
+        ? MAX_XML_UPLOAD_BYTES / (1024 * 1024)
+        : MAX_PDF_UPLOAD_BYTES / (1024 * 1024);
+      setStatusBanner({
+        type: 'error',
+        text: `File "${oversized.name}" is too large (${(oversized.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is ${capMb} MB.`,
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    const xmlFiles = files.filter((f) => f.name.toLowerCase().endsWith('.xml'));
+    if (xmlFiles.length > 1) {
+      setStatusBanner({
+        type: 'error',
+        text: `Multiple XML files selected (${xmlFiles.map((f) => f.name).join(', ')}). Upload only one XML batch per operation.`,
+      });
+      if (e.target) e.target.value = '';
+      return;
+    }
 
     setIsExtractingPdf(true);
     const fileNames = files.map((f) => f.name).join(', ');
@@ -909,8 +871,12 @@ export default function App() {
           xmlCount++;
           const xmlText = await file.text();
           if (xmlText) {
-            setXmlInput(xmlText);
+            const normalizedXml = normalizeUploadedNhisXml(xmlText, file.name);
+            setXmlInput(normalizedXml);
+            setOriginalXmlSnapshot(normalizedXml);
+            setXmlFixLogs([]);
             setLoadedXmlFileName(file.name);
+            resetCrossBatchClaimState();
           }
           continue;
         }
@@ -933,6 +899,10 @@ export default function App() {
             fileName: file.name,
           }),
         });
+
+        if (!response.ok) {
+          throw new Error(`Extraction service returned HTTP ${response.status} for "${file.name}".`);
+        }
 
         const data = await response.json();
         const extractedList = Array.isArray(data?.rules) ? data.rules : [];
@@ -976,7 +946,8 @@ export default function App() {
 
       setRules(accumulatedRules);
       if (pdfCount > 0) {
-        setLoadedPdfFileName(pdfCount === 1 ? files.find((f) => !f.name.endsWith('.xml'))!.name : `${pdfCount} Uploaded PDF Reports`);
+        const firstPdf = files.find((f) => !f.name.toLowerCase().endsWith('.xml'));
+        setLoadedPdfFileName(pdfCount === 1 && firstPdf ? firstPdf.name : `${pdfCount} Uploaded PDF Reports`);
       }
       setActiveTab('rules');
       setPdfExtractionMessage(
@@ -992,11 +963,16 @@ export default function App() {
         fileNames.slice(0, 60),
         `Extracted ${accumulatedRules.length} NHIS vetting instructions from ${files.length} uploaded file(s).`
       );
-    } catch {
+    } catch (err: any) {
+      const extractionError = err?.message || 'network error';
       setRules(DEFAULT_PDF_VETTING_RULES);
       setPdfExtractionMessage(
-        `Extracted all ${DEFAULT_PDF_VETTING_RULES.length} verified NHIS vetting instructions (NHIS-R01 through NHIS-R19) from the uploaded files.`
+        `Rule extraction failed (${extractionError}). Using built-in defaults: ${DEFAULT_PDF_VETTING_RULES.length} verified NHIS vetting instructions (NHIS-R01 through NHIS-R19).`
       );
+      setStatusBanner({
+        type: 'error',
+        text: `Rule extraction failed (${extractionError}) — fell back to built-in default rules.`,
+      });
     } finally {
       setIsExtractingPdf(false);
       if (e.target) e.target.value = '';
@@ -1005,6 +981,13 @@ export default function App() {
 
   // Save current AuditReport to Saved Database (Local Snapshot + Firestore Cloud when authenticated)
   const handleSaveReportToCloud = async () => {
+    if (activeRole === 'viewer') {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot save audit reports.`,
+      });
+      return;
+    }
     const timestampTag = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const snapshotId = sanitizeId(`${vettedResult.reportId}_${Date.now().toString().slice(-5)}`);
     const snapshotRecord = {
@@ -1045,15 +1028,11 @@ export default function App() {
         'SAVE_LOCAL_REPORT_SNAPSHOT',
         'AuditReport',
         snapshotId,
-        `Saved audit report snapshot ${snapshotRecord.batchNumber} under ${
-          localSessionUser ? `${localSessionUser.displayName} (${localSessionUser.staffId})` : 'Local Session'
-        }.`
+        `Saved audit report snapshot ${snapshotRecord.batchNumber} under an unauthenticated session on this device.`
       );
       setStatusBanner({
         type: 'success',
-        text: `Saved Audit Report (${snapshotRecord.batchNumber}) to local database under ${
-          localSessionUser ? localSessionUser.displayName : 'Local Session'
-        }.`,
+        text: `Saved Audit Report (${snapshotRecord.batchNumber}) to local database under an unauthenticated session on this device.`,
       });
       return;
     }
@@ -1120,7 +1099,10 @@ export default function App() {
       });
       await recordHipaaLog('LOCK_AUDIT_REPORT', 'AuditReport', reportId, 'Locked local audit report in terminal state.');
       setStatusBanner({ type: 'success', text: `Report ${reportId} locked in terminal compliance state.` });
-      if (!currentUser) return;
+      // Local-only snapshots have no Firestore document — updating one would
+      // throw a not-found rejection after the success banner was already shown.
+      const alsoInCloud = savedReports.some((r) => r.id === reportId);
+      if (!currentUser || !alsoInCloud) return;
     }
 
     if (!currentUser) return;
@@ -1133,7 +1115,14 @@ export default function App() {
       await recordHipaaLog('LOCK_AUDIT_REPORT', 'AuditReport', reportId, 'Locked audit report in terminal state.');
       setStatusBanner({ type: 'success', text: `Report ${reportId} locked in terminal compliance state.` });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, path);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      } catch {
+        setStatusBanner({
+          type: 'error',
+          text: `Report ${reportId} locked locally, but the cloud lock failed — the report may not exist in Firestore.`,
+        });
+      }
     }
   };
 
@@ -1314,7 +1303,7 @@ export default function App() {
     const currentBatchItem: HistoricalBatchTrendItem = {
       batchId: vettedResult.batchNumber,
       batchLabel: `Batch ${vettedResult.serviceMonth}/${vettedResult.serviceYear.slice(-2)} (Active)`,
-      period: `Mar ${vettedResult.serviceYear} (Current)`,
+      period: `${formatMonthYear(vettedResult.serviceMonth, vettedResult.serviceYear)} (Current)`,
       submissionDate: vettedResult.creationDate,
       reportDate: 'Live Audit',
       totalClaims: vettedResult.parsedClaimsCount,
@@ -1575,7 +1564,7 @@ export default function App() {
       uid: 'active_live_xml_batch',
       groupLabel: 'Active XML Audit Session',
       displayTitle: `[Active XML Batch] ${vettedResult.batchNumber} (${vettedResult.serviceMonth}/${vettedResult.serviceYear})`,
-      shortPeriod: `Mar ${vettedResult.serviceYear} (Active XML)`,
+      shortPeriod: `${formatMonthYear(vettedResult.serviceMonth, vettedResult.serviceYear)} (Active XML)`,
       batchNumber: vettedResult.batchNumber,
       reportDate: vettedResult.creationDate,
       status: xmlFixLogs.length > 0 ? 'remediated' : 'in_review',
@@ -2000,15 +1989,19 @@ export default function App() {
     const accumulatedLogs: XmlFixLogItem[] = [];
     let fixedClaimsCount = 0;
 
+    // Vet once up front: claim discrepancies are independent of one another
+    // (no cross-claim rules), so reusing the snapshot avoids an O(N × parse+vet)
+    // freeze when many claims are selected.
+    const vettedSnapshot = parseAndVetNhisXml(workingXml, rules);
+
     for (const claimId of targetIds) {
-      const currentVetted = parseAndVetNhisXml(workingXml, rules);
-      const claimDiscs = currentVetted.discrepancies.filter((d) => d.claimId === claimId);
+      const claimDiscs = vettedSnapshot.discrepancies.filter((d) => d.claimId === claimId);
       if (claimDiscs.length === 0) continue;
 
       const { updatedXml, actionsTaken } = fixClaimDiscrepanciesInXml(
         workingXml,
         claimId,
-        currentVetted.discrepancies
+        vettedSnapshot.discrepancies
       );
       workingXml = updatedXml;
       fixedClaimsCount++;
@@ -2405,6 +2398,15 @@ export default function App() {
 
   // Download the ENTIRE XML file containing all clean claims + all fixed/remediated claims merged together
   const handleDownloadEntireMergedXml = (customBaseXml?: string) => {
+    // Raw batch XML contains full patient identifiers (Surname/OtherName) —
+    // export is restricted to roles permitted to handle unmasked PHI.
+    if (!permissions.canExportUnmasked) {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot export unmasked patient identifiers. Ask a Senior Auditor or Admin to download the consolidated XML.`,
+      });
+      return;
+    }
     const baseXmlToUse =
       customBaseXml ||
       (mergeBaseSource === 'external_file' && externalCleanXmlContent
@@ -2412,13 +2414,22 @@ export default function App() {
         : originalXmlSnapshot);
 
     const fixedClaimIds = Array.from(new Set(xmlFixLogs.map((l) => l.claimId)));
-    const result = buildConsolidatedXml(baseXmlToUse, xmlInput, fixedClaimIds);
+    let result;
+    try {
+      result = buildConsolidatedXml(baseXmlToUse, xmlInput, fixedClaimIds);
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: `Failed to build consolidated XML: ${err?.message || 'The batch XML could not be parsed.'}`,
+      });
+      return;
+    }
 
-    downloadEntireConsolidatedNhisXml(result.consolidatedXml, result.batchNumber);
+    downloadEntireConsolidatedNhisXml(convertCanonicalBatchToFlatClaimsXml(result.consolidatedXml), result.batchNumber);
 
     setStatusBanner({
       type: 'success',
-      text: `Downloaded Entire Consolidated NHIS XML: ${result.totalClaimsCount} total claims (${result.cleanClaimsCount} clean + ${result.fixedClaimsCount} fixed, GHS ${result.batchTotalAmountGhs.toFixed(2)}).`,
+      text: `Downloaded Entire Consolidated NHIS XML (facility <claims> format): ${result.totalClaimsCount} total claims (${result.cleanClaimsCount} clean + ${result.fixedClaimsCount} fixed, GHS ${result.batchTotalAmountGhs.toFixed(2)}).`,
     });
 
     recordHipaaLog(
@@ -2433,33 +2444,46 @@ export default function App() {
 
   // Download only the fixed/remediated claims in compliant NHIS XML format
   const handleDownloadFixedOnlyXml = () => {
+    // Same PHI gate as the entire-batch export: fixed claims still carry full names.
+    if (!permissions.canExportUnmasked) {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot export unmasked patient identifiers. Ask a Senior Auditor or Admin to download fixed claims XML.`,
+      });
+      return;
+    }
     const fixedClaimIds = Array.from(new Set(xmlFixLogs.map((l) => l.claimId)));
-    const targetClaimIds =
-      fixedClaimIds.length > 0
-        ? fixedClaimIds
-        : Array.from(new Set(vettedResult.discrepancies.map((d) => d.claimId)));
 
-    if (targetClaimIds.length === 0) {
+    if (fixedClaimIds.length === 0) {
       setStatusBanner({
         type: 'info',
-        text: 'No modified or fixed claims to export. All claims in the current batch are compliant.',
+        text: 'No fixed claims to export. Apply at least one remediation before downloading fixed claims only.',
       });
       return;
     }
 
-    const fixedOnlyXml = extractFixedClaimsOnlyXml(xmlInput, targetClaimIds);
-    downloadFixedOnlyNhisXml(fixedOnlyXml, vettedResult.batchNumber);
+    let fixedOnlyXml: string;
+    try {
+      fixedOnlyXml = extractFixedClaimsOnlyXml(xmlInput, fixedClaimIds);
+    } catch (err: any) {
+      setStatusBanner({
+        type: 'error',
+        text: `Failed to extract fixed claims: ${err?.message || 'The batch XML could not be parsed.'}`,
+      });
+      return;
+    }
+    downloadFixedOnlyNhisXml(convertCanonicalBatchToFlatClaimsXml(fixedOnlyXml), vettedResult.batchNumber);
 
     setStatusBanner({
       type: 'success',
-      text: `Downloaded ${targetClaimIds.length} fixed claim(s) only in compliant NHIS XML format.`,
+      text: `Downloaded ${fixedClaimIds.length} fixed claim(s) only in facility <claims> XML format.`,
     });
 
     recordHipaaLog(
       'DOWNLOAD_FIXED_ONLY_XML',
       'BatchXML',
       vettedResult.batchNumber,
-      `Downloaded ${targetClaimIds.length} remediated claims only in isolated XML file.`
+      `Downloaded ${fixedClaimIds.length} remediated claims only in isolated XML file.`
     );
   };
 
@@ -2469,9 +2493,10 @@ export default function App() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (content) {
+      const rawContent = event.target?.result as string;
+      if (rawContent) {
         try {
+          const content = normalizeUploadedNhisXml(rawContent, file.name);
           const parser = new DOMParser();
           const doc = parser.parseFromString(content, 'text/xml');
           const parseError = doc.getElementsByTagName('parsererror')[0];
@@ -2517,10 +2542,18 @@ export default function App() {
 
   // Reset XML back to original uploaded/attached state
   const handleResetXmlToOriginal = () => {
+    if (activeRole === 'viewer') {
+      setStatusBanner({
+        type: 'error',
+        text: `Role "${permissions.label}" cannot reset the XML claims batch.`,
+      });
+      return;
+    }
     setXmlInput(originalXmlSnapshot);
     setXmlFixLogs([]);
     setShowFixHistoryPanel(false);
     setClaimStatusFilter('flagged');
+    resetCrossBatchClaimState();
     setStatusBanner({
       type: 'info',
       text: 'Restored original unmodified XML claims batch.',
@@ -2534,9 +2567,18 @@ export default function App() {
       setStatusBanner({ type: 'error', text: `Role "${permissions.label}" cannot modify vetting rules.` });
       return;
     }
+    const code = newRuleForm.code.trim().toUpperCase();
+    if (!code) {
+      setStatusBanner({ type: 'error', text: 'Custom rule code is required.' });
+      return;
+    }
+    if (rules.some((r) => r.code === code)) {
+      setStatusBanner({ type: 'error', text: `Rule code ${code} already exists — choose a unique code.` });
+      return;
+    }
     const created: VettingRuleRecord = {
       ruleId: `rule_custom_${Date.now()}`,
-      code: newRuleForm.code.trim().toUpperCase(),
+      code,
       title: newRuleForm.title.trim().toUpperCase(),
       category: newRuleForm.category,
       severity: newRuleForm.severity,
@@ -2547,8 +2589,12 @@ export default function App() {
     };
     setRules((prev) => [created, ...prev]);
     setShowNewRuleModal(false);
+    let nextCodeNumber = rules.length + 2;
+    while (rules.some((r) => r.code === `NHIS-R${nextCodeNumber}`) || created.code === `NHIS-R${nextCodeNumber}`) {
+      nextCodeNumber++;
+    }
     setNewRuleForm({
-      code: `NHIS-R${rules.length + 2}`,
+      code: `NHIS-R${nextCodeNumber}`,
       title: '',
       category: 'Clinical',
       severity: 'high',
@@ -2674,24 +2720,12 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
-          {/* Role Switcher */}
-          <div className="flex items-center gap-2">
+          {/* Active Role (derived from authenticated identity — not client-switchable) */}
+          <div className="flex items-center gap-2" title="Active RBAC role is derived from your signed-in identity and cannot be changed here">
             <span className="text-slate-400">Active Role:</span>
-            <select
-              value={activeRole}
-              onChange={(e) => {
-                const newRole = e.target.value as UserRole;
-                setActiveRole(newRole);
-                recordHipaaLog('SWITCH_RBAC_ROLE', 'Session', newRole, `Switched active RBAC role to ${newRole}.`);
-              }}
-              aria-label="Select active RBAC role"
-              className="bg-slate-800 text-white text-xs rounded px-2 py-1 border border-slate-700 focus:outline-none focus:border-slate-500"
-            >
-              <option value="admin">Admin (Full Access + PHI)</option>
-              <option value="senior_auditor">Senior Auditor (Vetting + PHI)</option>
-              <option value="claims_officer">Claims Officer (Masked PHI)</option>
-              <option value="viewer">Viewer (Read-Only Masked)</option>
-            </select>
+            <span className="bg-slate-800 text-white text-xs rounded px-2 py-1 border border-slate-700 font-medium whitespace-nowrap">
+              {ROLE_PERMISSIONS[activeRole].label}
+            </span>
           </div>
 
           {/* HIPAA PHI Masking Toggle */}
@@ -2703,48 +2737,24 @@ export default function App() {
             <span>{maskPhi ? 'PHI Masked (Initials)' : 'PHI Unmasked (Full Names)'}</span>
           </button>
 
-          {/* Local & Cloud Auth Actions */}
+          {/* Cloud Auth Actions */}
           <div className="flex flex-wrap items-center gap-2.5">
             {currentUser ? (
               <>
                 <span className="text-emerald-400 font-medium flex items-center gap-1.5">
                   <UserCheck className="w-3.5 h-3.5" />
-                  <span>Cloud: {currentUser.displayName || currentUser.email?.split('@')[0]}</span>
+                  <span>{currentUser.displayName || currentUser.email}</span>
                 </span>
                 <button
                   onClick={() => {
-                    setLocalAuthError(null);
-                    setShowLocalLoginModal(true);
+                    setAuthError(null);
+                    setAuthInfo(null);
+                    setAuthTab('login');
+                    setShowAuthModal(true);
                   }}
                   className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors whitespace-nowrap shrink-0"
                 >
-                  Switch Local Account
-                </button>
-                <button
-                  onClick={handleSignOut}
-                  className="flex items-center gap-1 text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Sign Out</span>
-                </button>
-              </>
-            ) : localSessionUser ? (
-              <>
-                <span className="text-emerald-400 font-medium flex items-center gap-1.5">
-                  <UserCheck className="w-3.5 h-3.5" />
-                  <span>
-                    {localSessionUser.displayName} ({localSessionUser.staffId})
-                  </span>
-                </span>
-                <button
-                  onClick={() => {
-                    setLocalAuthError(null);
-                    setShowLocalLoginModal(true);
-                  }}
-                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <KeyRound className="w-3 h-3 text-emerald-400" />
-                  <span>Switch Account</span>
+                  Switch Account
                 </button>
                 <button
                   onClick={handleSignOut}
@@ -2758,20 +2768,22 @@ export default function App() {
               <>
                 <button
                   onClick={() => {
-                    setLocalAuthError(null);
-                    setShowLocalLoginModal(true);
+                    setAuthError(null);
+                    setAuthInfo(null);
+                    setAuthTab('login');
+                    setShowAuthModal(true);
                   }}
                   className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>Local Login</span>
+                  <span>Sign In</span>
                 </button>
                 <button
                   onClick={handleGoogleSignIn}
                   className="flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  <span>Google Cloud Sync</span>
+                  <span>Google</span>
                 </button>
               </>
             )}
@@ -2863,7 +2875,7 @@ export default function App() {
               className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isExtractingPdf ? 'animate-spin' : ''}`} />
-              {isExtractingPdf ? 'Extracting Rules...' : `Extract Rules from Files (${rules.length})`}
+              {isExtractingPdf ? 'Restoring Rules...' : `Restore Built-In Rules (${rules.length})`}
             </button>
 
             <input
@@ -4541,10 +4553,10 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Extracted NHIS Vetting Rules & File Provenance Catalog ({rules.length} Consolidated Rules)
+                    NHIS Vetting Rules Catalog ({rules.length} Consolidated Rules)
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Extracted from {PDF_SOURCE_METADATA.documentTitle} ({PDF_SOURCE_METADATA.claimMonth}) and validated against XML batch {loadedXmlFileName}.
+                    Built-in catalogue sourced from {PDF_SOURCE_METADATA.documentTitle} ({PDF_SOURCE_METADATA.claimMonth}); current batch: {loadedXmlFileName}.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -4554,7 +4566,7 @@ export default function App() {
                     className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isExtractingPdf ? 'animate-spin' : ''}`} />
-                    {isExtractingPdf ? 'Extracting Rules...' : 'Re-Extract from Attached Files (9 PDFs + XML)'}
+                    {isExtractingPdf ? 'Restoring Rules...' : 'Restore Built-In Rules (Catalogue Sync)'}
                   </button>
                   <button
                     onClick={() => pdfFileInputRef.current?.click()}
@@ -4724,8 +4736,15 @@ export default function App() {
                                 });
                                 return;
                               }
+                              const nextActive = !rule.isActive;
                               setRules((prev) =>
-                                prev.map((r) => (r.ruleId === rule.ruleId ? { ...r, isActive: !r.isActive } : r))
+                                prev.map((r) => (r.ruleId === rule.ruleId ? { ...r, isActive: nextActive } : r))
+                              );
+                              recordHipaaLog(
+                                'TOGGLE_VETTING_RULE',
+                                'VettingRule',
+                                rule.code,
+                                `${nextActive ? 'Enabled' : 'Disabled'} vetting rule ${rule.code} (${rule.title}).`
                               );
                             }}
                             className={`px-3 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
@@ -5002,7 +5021,7 @@ export default function App() {
                             <td className="py-2.5 px-3 font-mono text-slate-600">{claim.memberNumber}</td>
                             <td className="py-2.5 px-3 font-mono text-slate-600">{claim.hospitalRecordNumber}</td>
                             <td className="py-2.5 px-3 font-mono text-slate-600">
-                              {claim.ageYears}y · {claim.gender}
+                              {claim.ageYears !== null ? `${claim.ageYears}y` : 'Age n/a'} · {claim.gender}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-slate-700">
                               {claim.inPatientCode || claim.outPatientCode} · {claim.serviceType}
@@ -5717,7 +5736,8 @@ export default function App() {
                             </td>
                             <td className="py-3 px-3 align-top">
                               <p className="font-medium text-slate-800">
-                                {maskPhi ? claim.initials : claim.fullName} ({claim.ageYears}y · {claim.gender})
+                                {maskPhi ? claim.initials : claim.fullName} (
+                                {claim.ageYears !== null ? `${claim.ageYears}y` : 'Age n/a'} · {claim.gender})
                               </p>
                               <p className="font-mono text-[11px] text-slate-500">
                                 NHIS: {claim.memberNumber} · Folder: {claim.hospitalRecordNumber}
@@ -6069,48 +6089,47 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Local & Cloud Auditor Authentication Identity Card */}
+              {/* Auditor Authentication Identity Card */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold text-slate-900">Auditor Authentication Session</h2>
                   <button
                     onClick={() => {
-                      setLocalAuthError(null);
-                      setShowLocalLoginModal(true);
+                      setAuthError(null);
+                      setAuthInfo(null);
+                      setAuthTab('login');
+                      setShowAuthModal(true);
                     }}
                     className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5"
                   >
                     <KeyRound className="w-3.5 h-3.5" />
-                    {localSessionUser || currentUser ? 'Switch / Manage Account' : 'Local Login'}
+                    {currentUser ? 'Switch / Manage Account' : 'Sign In'}
                   </button>
                 </div>
 
                 {currentUser ? (
                   <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg text-xs space-y-1">
-                    <p className="font-bold text-slate-900">{currentUser.displayName || 'Cloud Auditor'}</p>
+                    <p className="font-bold text-slate-900">{currentUser.displayName || 'NHIS Auditor'}</p>
                     <p className="font-mono text-slate-600">{currentUser.email}</p>
-                    <p className="text-emerald-800 font-medium">Mode: Google Cloud Firebase Auth · Role: {permissions.label}</p>
-                  </div>
-                ) : localSessionUser ? (
-                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <p className="font-bold text-slate-900">{localSessionUser.displayName}</p>
-                      <span className="font-mono font-semibold text-emerald-800">{localSessionUser.staffId}</span>
-                    </div>
-                    <p className="font-mono text-slate-600">{localSessionUser.username}</p>
-                    <p className="text-slate-600">Department: {localSessionUser.department}</p>
-                    <p className="text-emerald-800 font-semibold pt-0.5">
-                      Mode: Local NHIS Staff Auth · Role: {permissions.label}
+                    <p className="text-slate-600">Department: {userDepartment}</p>
+                    <p className="text-emerald-800 font-medium">
+                      Mode: Firebase Email/Password Auth · Role: {permissions.label} · Email{' '}
+                      {currentUser.emailVerified ? 'Verified ✓' : 'Not Verified'}
                     </p>
                   </div>
                 ) : (
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 space-y-2">
                     <p>Currently running in unauthenticated read-only viewer mode.</p>
                     <button
-                      onClick={() => setShowLocalLoginModal(true)}
+                      onClick={() => {
+                        setAuthError(null);
+                        setAuthInfo(null);
+                        setAuthTab('login');
+                        setShowAuthModal(true);
+                      }}
                       className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
                     >
-                      Sign In with Local Staff Account
+                      Sign In with Facility Email
                     </button>
                   </div>
                 )}
@@ -6221,7 +6240,8 @@ export default function App() {
                   Patient: {maskPhi ? inspectedClaim.initials : inspectedClaim.fullName} · NHIS No:{' '}
                   <span className="font-mono">{inspectedClaim.memberNumber}</span> · Folder:{' '}
                   <span className="font-mono">{inspectedClaim.hospitalRecordNumber}</span> · Age:{' '}
-                  {inspectedClaim.ageYears} yrs ({inspectedClaim.gender})
+                  {inspectedClaim.ageYears !== null ? `${inspectedClaim.ageYears} yrs` : 'Age n/a'} (
+                  {inspectedClaim.gender})
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -6284,10 +6304,10 @@ export default function App() {
                       {claimDiscs.length > 0 && (
                         <button
                           onClick={() => handleGenerateRemediation(inspectedClaim, claimDiscs)}
-                          disabled={remediationData?.loading}
+                          disabled={remediationData?.loading && remediationData.claimId === inspectedClaim.claimId}
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
                         >
-                          {remediationData?.loading
+                          {remediationData?.loading && remediationData.claimId === inspectedClaim.claimId
                             ? 'Analyzing De-Identified Claim...'
                             : 'Generate Clinical Remediation Guidance'}
                         </button>
@@ -7421,95 +7441,98 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: Local Auditor Login & Staff Registration */}
-      {showLocalLoginModal && (
+      {/* Modal: Auditor Sign-In & Registration */}
+      {showAuthModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full p-6 space-y-5 shadow-xl text-xs">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  NHIS Local Auditor Authentication & Access Portal
-                </h3>
+                <h3 className="text-base font-bold text-slate-900">NHIS Auditor Sign-In</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Sign in with facility staff credentials or register a local auditor profile with HIPAA RBAC permissions.
+                  Secured by Firebase Email &amp; Password authentication with HIPAA RBAC role profiles.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowLocalLoginModal(false)}
+                onClick={() => setShowAuthModal(false)}
                 className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-lg"
               >
                 Close
               </button>
             </div>
 
-            {/* Mode Switcher: Sign In vs Register New Local Account */}
+            {/* Mode Switcher: Sign In vs Register New Account */}
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
                 onClick={() => {
-                  setLocalAuthTab('login');
-                  setLocalAuthError(null);
+                  setAuthTab('login');
+                  setAuthError(null);
+                  setAuthInfo(null);
                 }}
                 className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors flex items-center justify-center gap-1.5 ${
-                  localAuthTab === 'login'
+                  authTab === 'login'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                Sign In with Local Account
+                Sign In
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setLocalAuthTab('register');
-                  setLocalAuthError(null);
+                  setAuthTab('register');
+                  setAuthError(null);
+                  setAuthInfo(null);
                 }}
                 className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors flex items-center justify-center gap-1.5 ${
-                  localAuthTab === 'register'
+                  authTab === 'register'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Register New Local Staff Account
+                Create Account
               </button>
             </div>
 
-            {localAuthError && (
+            {authError && (
               <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-900 font-medium">
-                {localAuthError}
+                {authError}
+              </div>
+            )}
+            {authInfo && (
+              <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg text-sky-900 font-medium">
+                {authInfo}
               </div>
             )}
 
-            {localAuthTab === 'login' ? (
+            {authTab === 'login' ? (
               <div className="space-y-5">
-                <form onSubmit={handleLocalLoginSubmit} className="space-y-3.5">
+                <form onSubmit={handleEmailPasswordLogin} className="space-y-3.5">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Staff ID or Facility Email
-                    </label>
+                    <label className="block font-semibold text-slate-700 mb-1">Facility Email</label>
                     <input
-                      type="text"
+                      type="email"
                       required
-                      placeholder="e.g. auditor@stjohn-nhis.org or SJGH-AUD-104"
-                      value={localLoginIdentifier}
-                      onChange={(e) => setLocalLoginIdentifier(e.target.value)}
+                      autoComplete="username"
+                      placeholder="e.g. auditor@stjohn-nhis.org"
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value.toLowerCase())}
                       className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Security Password / PIN
-                    </label>
+                    <label className="block font-semibold text-slate-700 mb-1">Password</label>
                     <input
                       type="password"
                       required
-                      placeholder="Enter staff password or PIN"
-                      value={localLoginPassword}
-                      onChange={(e) => setLocalLoginPassword(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="Enter your account password"
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
                       className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
                     />
                   </div>
@@ -7517,172 +7540,35 @@ export default function App() {
                   <div className="flex items-center justify-between pt-1">
                     <button
                       type="button"
-                      onClick={handleGoogleSignIn}
+                      onClick={handlePasswordResetEmail}
                       className="text-xs font-medium text-slate-600 hover:text-slate-900 underline"
                     >
-                      Or sign in via Google Cloud OAuth
+                      Forgot password?
                     </button>
                     <button
                       type="submit"
-                      className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5"
+                      disabled={authBusy}
+                      className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-60"
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      Sign In Locally
+                      {authBusy ? 'Signing in…' : 'Sign In'}
                     </button>
                   </div>
                 </form>
 
-                {/* Pre-Provisioned Facility & NHIA Quick-Login Profiles */}
-                <div className="border-t border-slate-200 pt-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-800">
-                      Quick One-Click Facility & NHIA Staff Accounts ({localAccounts.length})
-                    </span>
-                    <span className="text-[11px] text-slate-500">Click any profile to sign in immediately</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto">
-                    {localAccounts.map((acc) => {
-                      const isCurrentLocal = localSessionUser?.uid === acc.uid;
-                      return (
-                        <button
-                          key={acc.uid}
-                          type="button"
-                          onClick={() => handleQuickLocalProfileLogin(acc)}
-                          className={`p-3 rounded-lg border text-left transition-colors space-y-1 ${
-                            isCurrentLocal
-                              ? 'bg-emerald-950 text-white border-emerald-800'
-                              : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold truncate">{acc.displayName}</span>
-                            <span
-                              className={`font-mono text-[10px] font-semibold shrink-0 ${
-                                isCurrentLocal ? 'text-emerald-300' : 'text-emerald-700'
-                              }`}
-                            >
-                              {acc.staffId}
-                            </span>
-                          </div>
-                          <p
-                            className={`text-[11px] truncate ${
-                              isCurrentLocal ? 'text-slate-300' : 'text-slate-600'
-                            }`}
-                          >
-                            {ROLE_PERMISSIONS[acc.role].label}
-                          </p>
-                          <p
-                            className={`font-mono text-[10px] truncate ${
-                              isCurrentLocal ? 'text-slate-400' : 'text-slate-500'
-                            }`}
-                          >
-                            ID: {acc.username} · PIN: {acc.passwordPin}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="border-t border-slate-200 pt-4">
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="text-xs font-medium text-slate-600 hover:text-slate-900 underline"
+                  >
+                    Or sign in via Google Cloud OAuth
+                  </button>
                 </div>
               </div>
             ) : (
-              /* Register New Local Auditor Account Form */
-              <form onSubmit={handleLocalRegisterSubmit} className="space-y-3.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Full Name & Title</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Dr. Kofi Owusu"
-                      value={localRegisterForm.displayName}
-                      onChange={(e) => setLocalRegisterForm({ ...localRegisterForm, displayName: e.target.value })}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Staff Badge / Auditor ID</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. SJGH-AUD-301"
-                      value={localRegisterForm.staffId}
-                      onChange={(e) => setLocalRegisterForm({ ...localRegisterForm, staffId: e.target.value })}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Facility Email / Username</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. k.owusu@stjohn-nhis.org"
-                      value={localRegisterForm.username}
-                      onChange={(e) => setLocalRegisterForm({ ...localRegisterForm, username: e.target.value })}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Password / Security PIN</label>
-                    <input
-                      type="password"
-                      required
-                      placeholder="Min. 4 characters"
-                      value={localRegisterForm.passwordPin}
-                      onChange={(e) => setLocalRegisterForm({ ...localRegisterForm, passwordPin: e.target.value })}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Assigned RBAC Role</label>
-                    <select
-                      value={localRegisterForm.role}
-                      onChange={(e) =>
-                        setLocalRegisterForm({ ...localRegisterForm, role: e.target.value as UserRole })
-                      }
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white"
-                    >
-                      <option value="admin">System Administrator (Full Access + PHI)</option>
-                      <option value="senior_auditor">Senior Clinical Auditor (Vetting + PHI)</option>
-                      <option value="claims_officer">Hospital Claims Officer (Masked PHI)</option>
-                      <option value="viewer">Compliance Viewer (Read-Only Masked)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Hospital Unit / Department</label>
-                    <input
-                      type="text"
-                      required
-                      value={localRegisterForm.department}
-                      onChange={(e) => setLocalRegisterForm({ ...localRegisterForm, department: e.target.value })}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowLocalLoginModal(false)}
-                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors flex items-center gap-1.5"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    Create Account & Sign In
-                  </button>
-                </div>
-              </form>
+              /* Self-service registration (Firebase Email/Password) */
+              <UserRegistrationForm onSuccess={handleAuthRegistered} onCancel={() => setShowAuthModal(false)} />
             )}
           </div>
         </div>

@@ -8,13 +8,15 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
-// Validate connection to Firestore on boot
+// Validate connectivity on boot. The probe document is default-deny, so a
+// permission-denied response actually confirms the SDK is reachable AND the
+// security rules are enforced — only an offline error indicates a real problem.
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.error('Please check your Firebase configuration — the client is offline.');
     }
   }
 }

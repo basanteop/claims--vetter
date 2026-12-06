@@ -227,7 +227,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Medicines prescribed were duplicated on the same claim form, same attendance date, or overlapping episode.',
     criteriaSummary:
-      '• Paracetamol 500mg (1g tds x 5), Amoxicillin + Clavulanic Acid 625mg (bd x 7), or Ciprofloxacin 500mg (bd x 7) billed twice on the same claim/date.\n• Ciprofloxacin Infusion (400mg bd x 2), Amoxicillin + Clavulanic Acid Injection 1.2g, Cefuroxime Injection 750mg, Ceftriaxone Injection 1g, Cefotaxime Injection 1g, Clindamycin Injection, or Hyoscine Butylbromide Injection billed twice on the same day.\n• Clindamycin capsule 150mg (300mg qid x 7) repeated within 3 days.\n• Normal Saline 0.9%, Ringer Lactate, Dextrose in Normal Saline, Diclofenac Gel, Aspirin 75mg, or Soluble Insulin HM duplicated on the same claim.',
+      '• Paracetamol 500mg (1g tds x 5), Amoxicillin + Clavulanic Acid 625mg (bd x 7), or Ciprofloxacin 500mg (bd x 7) billed twice on the same claim/date.\n• Ciprofloxacin Infusion (400mg bd x 2), Amoxicillin + Clavulanic Acid Injection 1.2g, Cefuroxime Injection 750mg, Ceftriaxone Injection 1g, Cefotaxime Injection 1g, Clindamycin Injection, or Hyoscine Butylbromide Injection billed twice on the same day.\n• Clindamycin capsule 150mg (300mg qid x 7) repeated within 3 days.\n• Normal Saline 0.9%, Ringer Lactate, Dextrose in Normal Saline, Diclofenac Gel, Aspirin 75mg, or Soluble Insulin HM duplicated on the same claim.\n• Repeat oral courses are checked against the earlier course\'s start date + duration: a refill that begins only after the earlier course has finished (e.g. CEFUROTA2 on 22/05 for 7 days, then 01/06 for 7 days, then 10/06 for 7 days) is a legitimate sequential prescription and is NOT flagged — only courses starting while an earlier course is still active are duplications.',
     sourceDocument: 'Extracted from Jul, Aug, Sep, Oct, Nov, Dec 2025 & Jan, Feb, Apr, May 2026 PDFs',
     isActive: true,
     pdfAffectedCount: 147,
@@ -272,7 +272,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Multiple separate outpatient or procedural claims billed for the same member on the same visit or consecutive days.',
     criteriaSummary:
-      '• Billed OPDC06A (UTI/General OPD) and OPDC02A (Antenatal Screening) separately on the same visit.\n• Billed Osteoarthritis (ORTH14A) and Physiotherapy (OPDC13A) on the same day, or repeated OPDC06A on consecutive days.\n• Billed Talipes Equinovarus (ORTH04C) repeatedly within days (e.g. 24/04/26 and 29/04/26).\n• Billed ZOOM02A (Anemia) and MEDI38A separately on the same date.',
+      '• OPDC06A (UTI/General OPD) and OPDC02A (Antenatal Screening) billed separately on the same visit is NOT flagged — legitimate multiple attendance (auditor instruction, 02 Nov 2026); repeat ANC visits are vetted by NHIS-R18 and other repeat visits by NHIS-R07.\n• Billed Osteoarthritis (ORTH14A) and Physiotherapy (OPDC13A) on the same day, or repeated OPDC06A on consecutive days.\n• Billed Talipes Equinovarus (ORTH04C) repeatedly within days (e.g. 24/04/26 and 29/04/26).\n• Billed ZOOM02A (Anemia) and MEDI38A separately on the same date.',
     sourceDocument: 'Extracted from Jul, Aug, Oct, Nov, Dec 2025 & Feb, Apr, May 2026 PDFs',
     isActive: true,
     pdfAffectedCount: 36,
@@ -287,7 +287,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Multiple chronic illness visits billed within a single month contrary to the NHIS Tariff Operation Manual.',
     criteriaSummary:
-      '• Flags repeat outpatient claims in the same calendar month for the same MemberNumber for chronic hypertension, diabetes, stroke rehabilitation (OPDC13A), or wound dressing (ZOOM05A).',
+      '• Flags repeat outpatient claims in the same calendar month for the same MemberNumber for chronic hypertension, diabetes, stroke rehabilitation (OPDC13A), or wound dressing (ZOOM05A).\n• ANC visits (OPDC02A) are excluded — multiple monthly ANC visits are flagged exclusively by NHIS-R18 (MULTIPLE ANC VISIT).\n• Structured programme visit allowances (per member per month): 12 visits for CVA/stroke, cerebral palsy, amputation, head & spinal cord injury, change of dressing (ZOOM05), spondylosis (M47/M43), delayed milestone (R62.0), and Erb palsy (P14.0); 10 visits for extremity joint pain, neck pain, facial palsy, and osteoarthritis (M16/M17); 6 visits for fractures, burns, back pain, post-surgery follow-up, change of catheter (ZOOM04), and myalgia (M79.1). Condition programmes are matched on the visit\'s ICD-10 diagnosis, dressing/catheter on the billed G-DRG. Visits within the allowance are not flagged.',
     sourceDocument: 'Extracted from Sep, Oct, Nov, Dec 2025 & Jan, Feb, May 2026 PDFs',
     isActive: true,
     pdfAffectedCount: 18,
@@ -347,7 +347,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'The quantity of medicines dispensed was higher than the prescribed regimen (Frequency × Duration).',
     criteriaSummary:
-      '• Supplied 8, 12, 16, or 24 bottles of Ciprofloxacin Infusion (2mg/mL in 100mL, CIPROFIN1) exceeding Frequency × Duration.\n• Supplied 8, 14, 16, 18, 24, or 32 vials of Clindamycin Injection (150mg/mL in 2mL, CLINDAIN1) exceeding Frequency × Duration.\n• Supplied excess bags of Sodium Chloride 0.9% (500mL per bag, SODCHLIN3) compared to prescribed liters.\n• Supplied excess vials of Metronidazole Injection, Ceftriaxone Injection, Co-amoxiclav Injection, Omeprazole Injection, Morphine Injection, or Premixed Insulin (30/70).\n• Supplied 2 bottles of Cefuroxime/Co-amoxiclav/Iron Suspension or 2 courses of Artemether-Lumefantrine / Clotrimazole.',
+      '• Supplied 8, 12, 16, or 24 bottles of Ciprofloxacin Infusion (2mg/mL in 100mL, CIPROFIN1) exceeding Frequency × Duration.\n• Supplied 8, 14, 16, 18, 24, or 32 vials of Clindamycin Injection (150mg/mL in 2mL, CLINDAIN1) exceeding Frequency × Duration.\n• Supplied excess bags of Sodium Chloride 0.9% (500mL per bag, SODCHLIN3) compared to prescribed liters.\n• Supplied excess vials of Metronidazole Injection, Ceftriaxone Injection, Co-amoxiclav Injection, Omeprazole Injection, Morphine Injection, or Premixed Insulin (30/70).\n• Supplied 2 bottles of Cefuroxime/Co-amoxiclav/Iron Suspension or 2 courses of Artemether-Lumefantrine / Clotrimazole.\n• Supplied more Artesunate Injection vials (ARTESUIN1/2/3, NHIA May 2026: "30 vials instead of 3"), Diclofenac Gel tubes (DICLOFGE1: "20 tubes instead of 1"), or Hydrocortisone Injection vials (HYDROCCR1: "14 vials for a 200mg × 1 × 1 prescription") than Frequency × Duration (unit-strength adjusted).',
     sourceDocument: 'Extracted from all 9 NHIS PDF Reports (Jul 2025 – May 2026)',
     isActive: true,
     pdfAffectedCount: 288,
@@ -362,7 +362,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Concurrent prescription of redundant or overlapping pharmacological classes on the same claim.',
     criteriaSummary:
-      '• Prescribed Fluconazole Capsule (150mg) and Miconazole/Clotrimazole Ovule concurrently for Vaginal Candidiasis.\n• Prescribed Losartan (ARB) and Lisinopril (ACEi) concurrently for Hypertension.\n• Prescribed Ferrous Sulphate Tablet (60mg) and Iron (III) Polymaltose Complex Capsule together for Antenatal Care.\n• Prescribed Cefuroxime Tablet and Amoxicillin + Clavulanic Acid Tablet concurrently for Tonsillitis, or Ciprofloxacin + Cefuroxime + Co-amoxiclav for Stress Fracture, or dual NSAIDs.',
+      '• Prescribed Fluconazole Capsule (150mg) and Miconazole/Clotrimazole Ovule concurrently for Vaginal Candidiasis.\n• Prescribed Losartan (ARB) and Lisinopril (ACEi) concurrently for Hypertension.\n• Prescribed Ferrous Sulphate Tablet (60mg) and Iron (III) Polymaltose Complex Capsule together for Antenatal Care.\n• Prescribed Cefuroxime Tablet and Amoxicillin + Clavulanic Acid Tablet concurrently for Tonsillitis, or Ciprofloxacin + Cefuroxime + Co-amoxiclav for Stress Fracture, or dual NSAIDs.\n• Billed for full doses of both Ibuprofen (IBUPROTA1) and Paracetamol (PARACETA1) at the same time (NHIA Mar 2026 POLYPHARMACY example — 15 claims affected that month).',
     sourceDocument: 'Extracted from Jul, Oct, Nov, Dec 2025 & Mar, Apr, May 2026 PDFs',
     isActive: true,
     pdfAffectedCount: 101,
@@ -377,7 +377,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Medicines or treatments prescribed did not match any clinical diagnosis stated on the claim form.',
     criteriaSummary:
-      '• Prescribed Antihypertensives (Losartan, Nifedipine, Amlodipine, Methyldopa) for Asthma, UTI, Headache, Epistaxis, Myalgia, Bronchitis, Delivery, or routine ANC without hypertension.\n• Prescribed Antidiabetics (Glimepiride, Metformin) for Hypertension without Diabetes.\n• Prescribed Artemether + Lumefantrine for Essential Hypertension, Typhoid Fever, or routine Antenatal Care without Malaria.\n• Prescribed Ciprofloxacin Eye Drops for Diabetes, or Methyl Cellulose Eye Drops for Myalgia.\n• Prescribed Lactulose Liquid for Sepsis without constipation; or Ciprofloxacin for Hypertension/Anorexia.',
+      '• Prescribed Antihypertensives (Losartan, Nifedipine, Amlodipine, Methyldopa) for Asthma, UTI, Headache, Epistaxis, Myalgia, Bronchitis, Delivery, or routine ANC without hypertension.\n• Methyldopa (METHYLTA1) is accepted for any hypertension diagnosis — general (I10–I16) or pregnancy-induced (O10/O13/O14); flagged only when no hypertension is diagnosed.\n• Prescribed Antidiabetics (Glimepiride, Metformin) for Hypertension without Diabetes.\n• Prescribed Artemether + Lumefantrine or Artesunate Injection (ARTESU*) for Essential Hypertension, Typhoid Fever, or routine Antenatal Care without Malaria (B50–B54; O98.6x counts as malaria in pregnancy).\n• Prescribed Ciprofloxacin Eye Drops for Diabetes, or Methyl Cellulose Eye Drops for Myalgia.\n• Prescribed Lactulose Liquid for Sepsis without constipation; or Ciprofloxacin for Hypertension/Anorexia.\n• Prescribed systemic antibiotics (Amoxicillin+Clavulanate, Co-amoxiclav, Cefuroxime, Ciprofloxacin, Clarithromycin, Clindamycin, Metronidazole, Azithromycin, Flucloxacillin, Doxycycline, Penicillin) when the claim carries no infectious diagnosis at all — e.g. "Amoxicillin + Clavulanic acid with other antibiotics for Hypertension and Diabetes" (NHIA Mar/Jul 2026).',
     sourceDocument: 'Extracted from all 9 NHIS PDF Reports (Jul 2025 – May 2026)',
     isActive: true,
     pdfAffectedCount: 91,
@@ -392,7 +392,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'No specific etiological diagnosis was stated on the claim form to justify systemic antimicrobial therapy.',
     criteriaSummary:
-      '• Prescribed systemic antibiotics (Ciprofloxacin, Cefuroxime, Co-amoxiclav, Metronidazole, Flucloxacillin) for generalized/unclear diagnoses such as Gastroenteritis unspecified (A09.0/A09.9), Lower/Upper Respiratory Tract Infection, Unspecified Bacterial Infection (A49.9), Skin Rash (R21.00), Acute Vaginitis (N76.0), or Unspecified Surgical Procedure (Z48.9).',
+      '• Prescribed systemic antibiotics (Ciprofloxacin, Cefuroxime, Co-amoxiclav, Metronidazole, Flucloxacillin) for generalized/unclear diagnoses such as Gastroenteritis unspecified (A09.0/A09.9), Lower/Upper Respiratory Tract Infection, Unspecified Bacterial Infection (A49.9), Skin Rash (R21.00), Acute Vaginitis (N76.0), or Unspecified Surgical Procedure (Z48.9).\n• Symptom-level pain diagnoses with no clinical specificity — Acute pain due to trauma (G89.11/G89.1x), Pain unspecified (G89.9), or Acute pain (R52.x) — billed with antibiotics ("routinely diagnosed Trauma with antibiotics without being specific", NHIA Mar 2026).',
     sourceDocument: 'Extracted from all 9 NHIS PDF Reports (Jul 2025 – May 2026)',
     isActive: true,
     pdfAffectedCount: 441,
@@ -407,7 +407,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'In-patient or procedural G-DRG code billed does not match the primary clinical diagnosis or length of stay.',
     criteriaSummary:
-      '• Billed ORTH04C and/or ORTH23C instead of OPDC13C for Talipes Equinovarus managed within 24 hours (1-day stay).\n• Billed MEDI03A instead of MEDI02A (Simple Diabetes), MEDI32A (Hypertension), MEDI31A (Cellulitis/Myalgia), or MEDI30A (Sepsis).\n• Billed MEDI30A instead of MEDI32A (Hypertension), MEDI31A (Pneumonia/Cellulitis), or MEDI23A (Gastroenteritis).\n• Billed MEDI31A instead of ZOOM02A (Myalgia/Pain) or MEDI28A (Malaria); or MEDI16A/OBGY09A instead of MEDI28A (Malaria).\n• Billed PAED39C/PAED34C instead of PAED36C (Malaria), or PAED38C/PAED14C for Newborn/Paediatric Sepsis discharged within 2–4 days.',
+      '• Billed ORTH04C and/or ORTH23C instead of OPDC13C for Talipes Equinovarus managed within 24 hours (1-day stay).\n• Billed MEDI03A instead of MEDI02A (Simple Diabetes), MEDI32A (Hypertension), MEDI31A (Cellulitis/Myalgia), or MEDI30A (Sepsis).\n• Billed MEDI30A instead of MEDI32A (Hypertension), MEDI31A (Pneumonia/Cellulitis), or MEDI23A (Gastroenteritis).\n• Billed MEDI31A instead of ZOOM02A (Myalgia/Pain) or MEDI28A (Malaria); or MEDI16A/OBGY09A instead of MEDI28A (Malaria).\n• Billed PAED39C/PAED34C instead of PAED36C (Malaria).\n• Billed PAED38C instead of PAED39C for Sepsis within 72 hours or Urinary Tract Infection; PAED06C/PAED37C instead of PAED36C (or ZOOM02C for Black Water Fever) for Malaria; MEDI14A instead of ZOOM02A for Cerebrovascular Accident within 24 hours; PSUR08C instead of PSUR07C for Umbilical Hernia (NHIA Feb–Jul 2026 reports).\n• Note: short-stay PAED39C sepsis (discharged within 2–4 days) is NOT flagged — PAED39C is accepted for short paediatric sepsis stays.',
     sourceDocument: 'Extracted from all 9 NHIS PDF Reports (Jul 2025 – May 2026)',
     isActive: true,
     pdfAffectedCount: 251,
@@ -437,7 +437,7 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     description:
       'Duplicate claim submissions for the same patient, date, and diagnosis or same NHIS number across multiple claims.',
     criteriaSummary:
-      '• Billed the same G-DRG twice on the same date for the same member, or billed two incompatible G-DRGs (e.g. MEDI30A and ZOOM02A) on the same date.',
+      '• Billed the same G-DRG twice on the same date for the same member, or billed two incompatible G-DRGs (e.g. MEDI30A and ZOOM02A) on the same date — the first claim of the date stands, every subsequent conflicting claim is flagged ("same date/person/diagnosis or same NHIS number with multiple users", NHIA Jan 2026).\n• OPDC06A (UTI/General OPD) + OPDC02A (Antenatal Screening) on the same date is NOT flagged — legitimate multiple attendance (auditor instruction, 02 Nov 2026).',
     sourceDocument: 'Extracted from Jul, Sep, Oct, Nov 2025 & Jan, Feb, Mar 2026 PDFs',
     isActive: true,
     pdfAffectedCount: 23,
@@ -472,6 +472,21 @@ export const DEFAULT_PDF_VETTING_RULES: VettingRuleRecord[] = [
     isActive: true,
     pdfAffectedCount: 19,
     pdfTotalCostGhs: 830.26,
+  },
+  {
+    ruleId: 'rule_nhis_20',
+    code: 'NHIS-R20',
+    title: 'MULTIPLE POSTNATAL VISIT',
+    category: 'Tariff',
+    severity: 'medium',
+    description:
+      'More than one postnatal-care claim billed for the same member within the same calendar month — the first visit stands, repeat visits in the month are disallowed.',
+    criteriaSummary:
+      '• Multiple postnatal-care visits (ICD-10 Z39.0 encounter for postpartum care, or O90–O92 puerperium disorders) billed for the same member in the same calendar month — repeat visits beyond the first are flagged.',
+    sourceDocument: 'Extracted from Mar 2026 PDF',
+    isActive: true,
+    pdfAffectedCount: 1,
+    pdfTotalCostGhs: 12,
   },
 ];
 

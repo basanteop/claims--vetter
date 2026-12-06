@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
@@ -304,12 +305,14 @@ function decompressPdfText(pdfBase64: string): string {
       }
 
       const rawSlice = buf.subarray(start, end);
+      // Cap decompressed size per stream so a crafted zlib bomb cannot exhaust memory
+      const MAX_INFLATED_BYTES = 50 * 1024 * 1024;
       let decompressed: Buffer | null = null;
       try {
-        decompressed = zlib.inflateSync(rawSlice);
+        decompressed = zlib.inflateSync(rawSlice, { maxOutputLength: MAX_INFLATED_BYTES });
       } catch {
         try {
-          decompressed = zlib.inflateRawSync(rawSlice);
+          decompressed = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_INFLATED_BYTES });
         } catch {
           decompressed = null;
         }
@@ -390,6 +393,54 @@ async function startServer() {
   const PORT = 3000;
 
   app.use(express.json({ limit: '25mb' }));
+
+  // ---------------------------------------------------------------------------
+  // API hardening for the Gemini proxy endpoints (/api/*):
+  // 1) Same-origin gate — requests whose Origin host does not match the Host
+  //    header are refused (blocks browser CSRF from arbitrary websites while
+  //    still allowing this app served from localhost or any LAN address).
+  // 2) In-memory per-IP rate limit — caps runaway loops / denial-of-wallet.
+  // The server binds to all interfaces (see app.listen) so clinic LAN clients
+  // can reach it; keep HOST=127.0.0.1 in .env to restrict to this machine.
+  // ---------------------------------------------------------------------------
+  const API_RATE_WINDOW_MS = 60_000;
+  const API_RATE_MAX_REQUESTS = 30;
+  const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  function isSameOriginRequest(req: express.Request): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true; // non-browser client (curl / server-to-server)
+    try {
+      const originHost = new URL(origin).host; // includes port
+      const requestHost = req.headers.host; // includes port
+      return !!requestHost && originHost === requestHost;
+    } catch {
+      return false;
+    }
+  }
+
+  function apiGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Cross-origin API access is not permitted.' });
+      return;
+    }
+
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    let bucket = apiRateBuckets.get(ip);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + API_RATE_WINDOW_MS };
+      apiRateBuckets.set(ip, bucket);
+    }
+    bucket.count++;
+    if (bucket.count > API_RATE_MAX_REQUESTS) {
+      res.status(429).json({ error: 'Too many API requests — please wait a minute and retry.' });
+      return;
+    }
+    next();
+  }
+
+  app.use('/api', apiGuard);
 
   // Endpoint 1: Extract NHIS Vetting Instructions from uploaded PDF / XML files
   app.post('/api/extract-pdf-rules', async (req, res) => {
@@ -535,8 +586,21 @@ ${JSON.stringify(findings, null, 2)}`;
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  // Bind to all interfaces by default so the app is reachable across the local
+  // network (clinic/hospital LAN). Set HOST=127.0.0.1 in .env to restrict
+  // access to this machine only.
+  const bindHost = process.env.HOST || '0.0.0.0';
+  app.listen(PORT, bindHost, () => {
+    console.log(`Server running on http://localhost:${PORT} (bind: ${bindHost})`);
+    // Print LAN URLs so other devices on the network know where to connect
+    const nets = os.networkInterfaces();
+    for (const name of Object.keys(nets)) {
+      for (const net of nets[name] || []) {
+        if (net.family === 'IPv4' && !net.internal) {
+          console.log(`  LAN: http://${net.address}:${PORT}  (${name})`);
+        }
+      }
+    }
   });
 }
 
