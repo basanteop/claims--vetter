@@ -1,4 +1,4 @@
-import { enforceApiGuard, handleRemediateClaim } from '../lib/api';
+import { enforceApiGuard, handleRemediateClaim } from '../lib/api.ts';
 
 // Gemini remediation calls with model fallback retries can exceed the default
 // serverless duration.

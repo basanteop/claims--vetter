@@ -1,5 +1,6 @@
 ﻿import zlib from 'zlib';
-import { GoogleGenAI, Type, GenerateContentParameters } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
+import type { GenerateContentParameters } from '@google/genai';
 
 // Lazy client so the API key is read after dotenv/config has run in local dev
 // and from Vercel environment variables in serverless deployments.

@@ -1,4 +1,4 @@
-import { enforceApiGuard, handleExtractPdfRules } from '../lib/api';
+import { enforceApiGuard, handleExtractPdfRules } from '../lib/api.ts';
 
 // Gemini extraction calls with model fallback retries can exceed the default
 // serverless duration.
