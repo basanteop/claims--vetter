@@ -174,7 +174,7 @@ export const HISTORICAL_AUDITED_BATCHES: HistoricalBatchTrendItem[] = [
 ];
 
 export const PDF_SOURCE_METADATA = {
-  documentTitle: 'CONSOLIDATED NHIS REPORTS ON VETTED CLAIMS — ST JOHN OF GOD HOSPITAL (DUAYAW NKWANTA)',
+  documentTitle: 'CONSOLIDATED NHIS REPORTS ON VETTED CLAIMS',
   providerCode: '03-BA-00415',
   claimMonth: 'JULY 2025 – MAY 2026 (9 REPORTS)',
   submissionDate: 'Oct 2025 – Aug 2026',

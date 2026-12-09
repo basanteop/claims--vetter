@@ -1681,7 +1681,7 @@ export function parseAndVetNhisXml(
   return {
     reportId: `rep_${Date.now()}`,
     batchNumber,
-    facilityName: facilityNameOverride || 'ST JOHN OF GOD HOSPITAL (DUAYAW NKWANTA) (TANO NORTH)',
+    facilityName: facilityNameOverride || '',
     facilityCode: providerCode === 'N/A' ? '03-BA-00415' : providerCode,
     serviceMonth,
     serviceYear,
@@ -1721,7 +1721,8 @@ export function exportVettedReportToPdf(report: VettedBatchResult, maskPhi: bool
   doc.text('REPORT ON VETTED CLAIMS', 105, 23, { align: 'center' });
 
   doc.setFontSize(10);
-  doc.text(`${report.facilityName} (${report.facilityCode}) - ${report.serviceMonth}/${report.serviceYear}`, 105, 30, {
+  const facilityLine = [report.facilityName, `(${report.facilityCode})`].filter(Boolean).join(' ');
+  doc.text(`${facilityLine} - ${report.serviceMonth}/${report.serviceYear}`, 105, 30, {
     align: 'center',
   });
 
