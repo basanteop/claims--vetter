@@ -49,6 +49,26 @@ async function generateWithFallback(params: Omit<GenerateContentParameters, 'mod
   throw lastError;
 }
 
+// Overall deadline for a Gemini call. A hanging credential or network
+// blackhole must never leave the endpoint unresponsive: on timeout the
+// handlers fall back to the deterministic parser.
+const GEMINI_OVERALL_TIMEOUT_MS = 25_000;
+
+async function generateWithDeadline(params: Omit<GenerateContentParameters, 'model'>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Gemini request timed out after ${GEMINI_OVERALL_TIMEOUT_MS}ms`)),
+      GEMINI_OVERALL_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([generateWithFallback(params), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // Complete 19-Rule Master Catalog extracted from the attached St. John of God Hospital NHIS PDFs & XML batch
 export const MASTER_19_NHIS_RULES = [
   {
@@ -460,7 +480,7 @@ export function enforceApiGuard(req: ApiRequest, res: ApiResponse): boolean {
 }
 
 export async function handleExtractPdfRules(req: ApiRequest, res: ApiResponse) {
-  const { pdfBase64, mimeType, rawText, fileName } = req.body;
+  const { pdfBase64, mimeType, rawText, fileName } = req.body ?? {};
   try {
     // First decompress any PDF text so Gemini also gets clean text alongside binary PDF
     const decompressedText = pdfBase64 ? decompressPdfText(pdfBase64) : '';
@@ -493,7 +513,7 @@ Ensure all standard NHIS vetting rules present in the document (up to 19 rules s
 - criteriaSummary: Specific actionable bullet criteria (medicines, ICD-10 codes, G-DRG tariff codes, age limits, or quantity formulas) to check against XML claim records.`,
     });
 
-    const response = await generateWithFallback({
+    const response = await generateWithDeadline({
       contents: { parts },
       config: {
         responseMimeType: 'application/json',
@@ -543,7 +563,7 @@ Ensure all standard NHIS vetting rules present in the document (up to 19 rules s
 }
 
 export async function handleRemediateClaim(req: ApiRequest, res: ApiResponse) {
-  const { deIdentifiedClaim, findings } = req.body;
+  const { deIdentifiedClaim, findings } = req.body ?? {};
   try {
     const prompt = `You are an NHIS Senior Medical & Claims Vetting Auditor.
 Analyze the following HIPAA Safe-Harbor de-identified NHIS claim and its flagged compliance discrepancies.
@@ -555,7 +575,7 @@ ${JSON.stringify(deIdentifiedClaim, null, 2)}
 Flagged Findings:
 ${JSON.stringify(findings, null, 2)}`;
 
-    const response = await generateWithFallback({
+    const response = await generateWithDeadline({
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
