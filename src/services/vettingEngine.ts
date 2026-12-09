@@ -232,10 +232,50 @@ export function isNonCoveredInfertilityIcd(icdCode: string): boolean {
   return code.startsWith('N97.9');
 }
 
-function batchNumberFromFile(fileName: string): string {
-  const base = (fileName || '').replace(/\.xml$/i, '').trim();
-  if (!base) return 'NHIS-BATCH-UNKNOWN';
-  return base.replace(/[\s_]+/g, '-');
+// Facility identity is not carried in the NHIS XML payloads, so the report
+// header derives it from the uploaded file name — e.g.
+// "BECHEM GOVERNMENT HOSPITAL (BECHEM).xml" -> "BECHEM GOVERNMENT HOSPITAL (BECHEM)".
+export function facilityNameFromFile(fileName: string): string {
+  let base = (fileName || '').replace(/\.[a-z0-9]{1,5}$/i, '').trim();
+  if (!base) return '';
+  base = base
+    .replace(/\s*\(\d+\)\s*$/, '') // drop copy markers like " (1)"
+    .replace(/^vetting[\s_-]+report[\s_-]+/i, '') // drop "Vetting_Report_" prefix
+    .replace(/^\d{4,}\s*-\s*/, '') // drop numeric accession prefix "20086514-"
+    .replace(/[_]+/g, ' ')
+    .replace(/\s*-\s*[a-z]{1,3}$/, '') // drop short file suffixes like "-sn"
+    .replace(/[\s_-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s_-]+\d{4}$/i, '')
+    .replace(/[\s_-]+\d{1,2}[-/]\d{4}$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // System-generated export names (NHIS_CLA…, NHIS-Bulk…, pure numbers) carry
+  // no facility identity — leave the header nameless rather than guess.
+  if (!base || /^NHIS\b/i.test(base) || /^\d+$/.test(base)) return '';
+  return base;
+}
+
+// Batch reference constructed when the payload carries no <BatchNumber> (flat
+// facility exports): NHIA-ClaimIt-<FACILITY-SLUG>-MTH<YYYYMM>, e.g.
+// NHIA-ClaimIt-BECHEM-GOVERNMENT-HOSPITAL-MTH202610.
+function claimItBatchNumber(
+  facilityName: string,
+  facilityCode: string,
+  serviceYear: string,
+  serviceMonth: string
+): string {
+  const slug =
+    facilityName
+      .replace(/\([^)]*\)/g, ' ') // location parens stay out of the batch slug
+      .replace(/[^A-Za-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toUpperCase() ||
+    facilityCode
+      .replace(/[^A-Za-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toUpperCase() ||
+    'FACILITY';
+  const month = (serviceMonth || '').padStart(2, '0');
+  return `NHIA-ClaimIt-${slug}-MTH${serviceYear || ''}${month}`;
 }
 
 function pickMostCommonServiceMonth(dates: string[]): { month: string; year: string } {
@@ -331,6 +371,7 @@ export function computeHipaaBatchHash(batchNumber: string, totalClaims: number, 
 export function parseAndVetNhisXml(
   xmlContent: string,
   rules: VettingRuleRecord[],
+  fileName?: string,
   facilityNameOverride?: string
 ): VettedBatchResult {
   const parser = new DOMParser();
@@ -341,13 +382,17 @@ export function parseAndVetNhisXml(
     throw new Error('Invalid XML format: Unable to parse NHIS Batch XML document.');
   }
 
-  const batchNumber = getTagText(doc.documentElement, 'BatchNumber') || 'NHIS-BATCH-UNKNOWN';
   const declaredBatchAmountGhs = parseFloat(getTagText(doc.documentElement, 'BatchAmount') || '0') || 0;
   const declaredClaimsCount = parseInt(getTagText(doc.documentElement, 'ClaimsCount') || '0', 10) || 0;
   const creationDate = getTagText(doc.documentElement, 'CreationDate') || '09/10/2026';
   const serviceYear = getTagText(doc.documentElement, 'ServiceYear') || '2026';
   const serviceMonth = getTagText(doc.documentElement, 'ServiceMonth') || '03';
   const providerCode = getTagText(doc.documentElement, 'ProviderAccreditationNumber') || '03-BA-00415';
+  const facilityCode = providerCode === 'N/A' ? '03-BA-00415' : providerCode;
+  const facilityName = facilityNameOverride || facilityNameFromFile(fileName || '');
+  const batchNumber =
+    getTagText(doc.documentElement, 'BatchNumber') ||
+    claimItBatchNumber(facilityName, facilityCode, serviceYear, serviceMonth);
 
   const patientElements = Array.from(doc.getElementsByTagName('PatientData'));
   const claims: ParsedNhisClaim[] = [];
@@ -1681,8 +1726,8 @@ export function parseAndVetNhisXml(
   return {
     reportId: `rep_${Date.now()}`,
     batchNumber,
-    facilityName: facilityNameOverride || '',
-    facilityCode: providerCode === 'N/A' ? '03-BA-00415' : providerCode,
+    facilityName,
+    facilityCode,
     serviceMonth,
     serviceYear,
     creationDate,
@@ -3428,7 +3473,12 @@ export function normalizeUploadedNhisXml(xmlContent: string, fileName: string): 
   const { month, year } = pickMostCommonServiceMonth(serviceDates);
   const now = new Date();
   const creationDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
-  setTagText(outDoc, batchInfoEl, 'BatchNumber', batchNumberFromFile(fileName));
+  setTagText(
+    outDoc,
+    batchInfoEl,
+    'BatchNumber',
+    claimItBatchNumber(facilityNameFromFile(fileName), '03-BA-00415', year, month)
+  );
   setTagText(outDoc, batchInfoEl, 'BatchAmount', batchAmount.toFixed(2));
   setTagText(outDoc, batchInfoEl, 'ClaimsCount', String(flatClaimEls.length));
   setTagText(outDoc, batchInfoEl, 'CreationDate', creationDate);

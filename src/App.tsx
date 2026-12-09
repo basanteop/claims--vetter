@@ -413,7 +413,7 @@ export default function App() {
   // Re-run vetting whenever rules or xmlInput change
   useEffect(() => {
     try {
-      const result = parseAndVetNhisXml(xmlInput, rules);
+      const result = parseAndVetNhisXml(xmlInput, rules, loadedXmlFileName);
       setVettedResult(result);
 
       // Generate automated alerts for critical & high severity discrepancies
@@ -454,7 +454,7 @@ export default function App() {
         text: err instanceof Error ? err.message : 'Failed to parse XML claims batch.',
       });
     }
-  }, [xmlInput, rules]);
+  }, [xmlInput, rules, loadedXmlFileName]);
 
   // Firebase Auth listener & role-profile initialization.
   // The RBAC role is resolved from the rules-guarded /users/{uid} profile;
@@ -1752,7 +1752,7 @@ export default function App() {
     setXmlFixLogs((prev) => [newFixEntry, ...prev]);
 
     // Refresh inspectedClaim if open
-    const nextVetted = parseAndVetNhisXml(updatedXml, rules);
+    const nextVetted = parseAndVetNhisXml(updatedXml, rules, loadedXmlFileName);
     if (inspectedClaim && inspectedClaim.claimId === discrepancy.claimId) {
       const updatedClaimObj = nextVetted.claims.find((c) => c.claimId === discrepancy.claimId) || null;
       setInspectedClaim(updatedClaimObj);
@@ -1794,7 +1794,7 @@ export default function App() {
     }));
     setXmlFixLogs((prev) => [...newEntries, ...prev]);
 
-    const nextVetted = parseAndVetNhisXml(updatedXml, rules);
+    const nextVetted = parseAndVetNhisXml(updatedXml, rules, loadedXmlFileName);
     if (inspectedClaim && inspectedClaim.claimId === claimId) {
       const updatedClaimObj = nextVetted.claims.find((c) => c.claimId === claimId) || null;
       setInspectedClaim(updatedClaimObj);
@@ -1837,7 +1837,7 @@ export default function App() {
 
   // Baseline Original Vetted Result (Pre-Fix comparison benchmark)
   const originalVettedResult = useMemo(
-    () => parseAndVetNhisXml(originalXmlSnapshot, rules),
+    () => parseAndVetNhisXml(originalXmlSnapshot, rules, loadedXmlFileName),
     [originalXmlSnapshot, rules]
   );
 
@@ -1992,7 +1992,7 @@ export default function App() {
     // Vet once up front: claim discrepancies are independent of one another
     // (no cross-claim rules), so reusing the snapshot avoids an O(N × parse+vet)
     // freeze when many claims are selected.
-    const vettedSnapshot = parseAndVetNhisXml(workingXml, rules);
+    const vettedSnapshot = parseAndVetNhisXml(workingXml, rules, loadedXmlFileName);
 
     for (const claimId of targetIds) {
       const claimDiscs = vettedSnapshot.discrepancies.filter((d) => d.claimId === claimId);
@@ -2118,7 +2118,7 @@ export default function App() {
     setXmlFixLogs((prev) => [...fixLogs, ...prev]);
 
     // Refresh inspected claim if currently opened
-    const nextVetted = parseAndVetNhisXml(updatedXml, rules);
+    const nextVetted = parseAndVetNhisXml(updatedXml, rules, loadedXmlFileName);
     if (inspectedClaim) {
       const refreshed = nextVetted.claims.find((c) => c.claimId === inspectedClaim.claimId) || null;
       setInspectedClaim(refreshed);
@@ -2354,7 +2354,7 @@ export default function App() {
     const updatedXml = updateClaimManuallyInXml(xmlInput, editableClaim);
     setXmlInput(updatedXml);
 
-    const nextVetted = parseAndVetNhisXml(updatedXml, rules);
+    const nextVetted = parseAndVetNhisXml(updatedXml, rules, loadedXmlFileName);
     const refreshed = nextVetted.claims.find((c) => c.claimId === editableClaim.claimId) || null;
     setInspectedClaim(refreshed);
     setEditableClaim(refreshed ? JSON.parse(JSON.stringify(refreshed)) : null);
